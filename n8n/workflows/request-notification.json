@@ -1,0 +1,50 @@
+{
+  "name": "LendLoop - Request Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-event",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-in",
+      "name": "LendLoop Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.LENDLOOP_HMAC_SECRET;\nif (!secret) throw new Error('Missing LENDLOOP_HMAC_SECRET');\n\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst ts = headers['x-lendloop-timestamp'];\nconst sig = (headers['x-lendloop-signature'] || '').toLowerCase();\nconst body = JSON.stringify(item.body || {});\n\nif (!ts || !sig) throw new Error('Missing HMAC headers');\nif (Math.abs(Date.now() - Number(ts)) > 5 * 60 * 1000) {\n  throw new Error('Stale webhook timestamp');\n}\n\nconst expected = crypto\n  .createHmac('sha256', secret)\n  .update(`${ts}.${body}`)\n  .digest('hex');\n\nif (expected.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) {\n  throw new Error('Invalid HMAC signature');\n}\n\nreturn [{ json: { ...item.body, verified: true } }];"
+      },
+      "id": "verify-hmac",
+      "name": "Verify HMAC Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst msg = `[LendLoop Notification] Loan ${data.loanId} for \"${data.toolName}\" is now ${data.status} (${data.startDate} to ${data.endDate}).`;\nconsole.log(msg);\nreturn [{ json: { ok: true, notified: true, summary: msg } }];"
+      },
+      "id": "mock-notify",
+      "name": "Log Mock Notification (Minimal Fields)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    }
+  ],
+  "connections": {
+    "LendLoop Webhook": {
+      "main": [[{ "node": "Verify HMAC Signature", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC Signature": {
+      "main": [[{ "node": "Log Mock Notification (Minimal Fields)", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LendLoop - Error Handler"
+  }
+}

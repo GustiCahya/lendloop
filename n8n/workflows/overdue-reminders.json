@@ -1,0 +1,101 @@
+{
+  "name": "LendLoop - Overdue Reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "days", "daysInterval": 1, "triggerAtHour": 9 }]
+        }
+      },
+      "id": "daily-cron",
+      "name": "Daily 09:00 Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.LENDLOOP_HMAC_SECRET;\nif (!secret) throw new Error('Missing LENDLOOP_HMAC_SECRET');\nconst ts = Date.now();\nconst sig = crypto.createHmac('sha256', secret).update(`${ts}.GET:/api/overdue-loans`).digest('hex');\nreturn [{ json: { ts: String(ts), sig, baseUrl: $env.CONVEX_SITE_URL } }];"
+      },
+      "id": "sign-get",
+      "name": "Sign GET Overdue Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.baseUrl }}/api/overdue-loans",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-LendLoop-Timestamp", "value": "={{ $json.ts }}" },
+            { "name": "X-LendLoop-Signature", "value": "={{ $json.sig }}" }
+          ]
+        },
+        "options": {
+          "retry": { "maxTries": 3, "waitBetweenTries": 2000 }
+        }
+      },
+      "id": "fetch-overdue",
+      "name": "Fetch Overdue Loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.LENDLOOP_HMAC_SECRET;\nconst { todayDate, loans } = $input.first().json;\nif (!Array.isArray(loans) || loans.length === 0) return [];\n\nreturn loans.map((loan) => {\n  const idempotencyKey = `overdue:${loan.loanId}:${todayDate}`;\n  const message = `Reminder sent for overdue ${loan.toolName} (due ${loan.endDate})`;\n  console.log(`[LendLoop Overdue Reminder] Borrower ${loan.borrowerId}: ${message}`);\n\n  const payload = JSON.stringify({\n    loanId: loan.loanId,\n    idempotencyKey,\n    eventType: 'overdue_reminder',\n    message\n  });\n  const ts = Date.now();\n  const sig = crypto.createHmac('sha256', secret).update(`${ts}.${payload}`).digest('hex');\n\n  return {\n    json: {\n      baseUrl: $env.CONVEX_SITE_URL,\n      ts: String(ts),\n      sig,\n      payload\n    }\n  };\n});"
+      },
+      "id": "prepare-ack",
+      "name": "Notify & Sign Idempotent Ack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [860, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.baseUrl }}/api/automation/reminder-ack",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-LendLoop-Timestamp", "value": "={{ $json.ts }}" },
+            { "name": "X-LendLoop-Signature", "value": "={{ $json.sig }}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.payload }}",
+        "options": {
+          "retry": { "maxTries": 3, "waitBetweenTries": 2000 }
+        }
+      },
+      "id": "post-ack",
+      "name": "Write Back Reminder Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 300]
+    }
+  ],
+  "connections": {
+    "Daily 09:00 Schedule": {
+      "main": [[{ "node": "Sign GET Overdue Request", "type": "main", "index": 0 }]]
+    },
+    "Sign GET Overdue Request": {
+      "main": [[{ "node": "Fetch Overdue Loans", "type": "main", "index": 0 }]]
+    },
+    "Fetch Overdue Loans": {
+      "main": [[{ "node": "Notify & Sign Idempotent Ack", "type": "main", "index": 0 }]]
+    },
+    "Notify & Sign Idempotent Ack": {
+      "main": [[{ "node": "Write Back Reminder Status", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LendLoop - Error Handler"
+  }
+}
